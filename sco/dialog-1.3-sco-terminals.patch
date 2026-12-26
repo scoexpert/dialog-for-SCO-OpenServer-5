@@ -1,0 +1,100 @@
+Six things about SCO OpenServer's descriptions of its own console, put right as soon as curses has read them.
+
+Colour. "ansi" on every version, and "scoansi" on 5.0.5, give setf and setb but not setaf and setab. ncurses
+then numbers the colours the way setf is documented, blue 1 and red 4. SCO's strings are the ANSI ones, red 1 and
+blue 4, so red and blue changed places. The same strings are given as setaf and setab.
+
+Line drawing. "scoansi" on 5.0.6 and 5.0.7 relies on "reset attributes" (ESC [ 0 m) to leave the line-drawing
+font. SCO's console does; PuTTY does not, and showed the wrong characters between the lines. "ansi" leaves it with
+ESC [ 10 m alone, which on the consoles of 5.0.6 and 5.0.7 also resets the colours, so the cells after a line were
+black. Both types now use one string that starts with ESC [ 0 ; 10 m; curses sends the colours again after it. Each
+attribute is a code of its own, because the console of 5.0.5 prints the end of a code with four numbers in it.
+
+Repeating. SCO's "repeat a character" names the character and the count (ESC [ c ; n b). PuTTY and xterm take the
+first number as the count for the character before it. It only saves a few bytes, so it is not used.
+
+Clearing. Both types say that clearing keeps the background colour. The console of 5.0.7 clears to black, and the
+clearing strings of "ansi" reset the colour first (ESC [ m ESC [ K), so the screen behind a box was black. curses is
+told that clearing does not keep the colour, and writes spaces.
+
+Arrows. The scroll arrows of "scoansi" on 5.0.6 and 5.0.7 are characters PuTTY shows as accented letters. The plain
+^ and v that 5.0.5 gives are used on all three.
+
+The right edge. On the console of 5.0.6 the codes for "continue on the next line" are the wrong way round: ESC [ ? 7 h
+switches it off and ESC [ ? 7 l on. curses sends the first when it starts, which left the console without it, during
+the box and afterwards in the shell. On a console (CONS_CURRENT answers) the pair is set as that version needs it.
+--- a/util.c
++++ b/util.c
+@@ -34,6 +34,11 @@
+ #else
+ #define CAN_KEEP_TITE 0
+ #endif
++
++#include <sys/types.h>
++#include <sys/utsname.h>
++#include <sys/console.h>
++extern int ioctl(int, int, ...);
+ 
+ #if CAN_KEEP_TITE
+ #if defined(NCURSES_VERSION) && defined(HAVE_NCURSESW_TERM_H)
+@@ -297,6 +302,52 @@
+ }
+ #endif
+ 
++static int my_putc(int);
++
++/*
++ * SCO OpenServer's descriptions of its console, for the console itself and for
++ * emulators of it such as PuTTY: see dialog-1.3-sco-terminals.patch.
++ */
++static void
++sco_terminal(void)
++{
++    static char reset[] = "\033[0;10m";
++    static char attributes[] = "\033[0;10m"
++    "%?%p1%p3%|%t\033[7m%;%?%p2%t\033[4m%;%?%p4%t\033[5m%;"
++    "%?%p6%t\033[1m%;%?%p7%t\033[8m%;%?%p9%t\033[12m%;";
++
++    if (set_a_foreground == NULL && set_a_background == NULL
++	&& set_foreground != NULL && set_background != NULL
++	&& !strcmp(set_foreground, "\033[3%p1%dm")
++	&& !strcmp(set_background, "\033[4%p1%dm")) {
++	set_a_foreground = set_foreground;
++	set_a_background = set_background;
++    }
++    if (repeat_char != NULL && !strcmp(repeat_char, "\033[%p1%d;%p2%db"))
++	repeat_char = NULL;
++    if (enter_alt_charset_mode != NULL
++	&& !strcmp(enter_alt_charset_mode, "\033[12m")) {
++	ACS_UARROW = '^';
++	ACS_DARROW = 'v';
++	back_color_erase = FALSE;
++	exit_attribute_mode = reset;
++	set_attributes = attributes;
++	if (ioctl(fileno(dialog_state.screen_output), CONS_CURRENT, 0) >= 0) {
++	    static char set7[] = "\033[?7h";
++	    static char reset7[] = "\033[?7l";
++	    struct utsname system;
++	    int swapped = (uname(&system) >= 0
++			   && !strncmp(system.version, "5.0.6", (size_t) 5));
++
++	    enter_am_mode = swapped ? reset7 : set7;
++	    exit_am_mode = swapped ? set7 : reset7;
++	    (void) refresh();
++	    (void) tputs(enter_am_mode, 0, my_putc);
++	    (void) fflush(dialog_state.screen_output);
++	}
++    }
++}
++
+ /*
+  * Do some initialization for dialog.
+  *
+@@ -400,6 +451,7 @@
+ 	dialog_state.screen_output = stdout;
+ 	(void) initscr();
+     }
++    sco_terminal();
+     dlg_keep_tite(dialog_state.screen_output);
+ #ifdef HAVE_FLUSHINP
+     (void) flushinp();
